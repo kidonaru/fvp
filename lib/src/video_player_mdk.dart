@@ -18,6 +18,7 @@ import 'package:ffi/ffi.dart';
 import 'fvp_platform_interface.dart';
 import 'create_cancellation.dart';
 import 'extensions.dart';
+import 'flac_attached_picture.dart';
 import 'lib.dart';
 import 'media_info.dart';
 
@@ -131,8 +132,11 @@ class MdkVideoPlayerPlatform extends VideoPlayerPlatform {
   static bool? _vulkan;
   static String? _subtitleFontFile;
   static int _lowLatency = 0;
-  static int _seekFlags = mdk.SeekFlag.fromStart | mdk.SeekFlag.inCache;
+  static int _seekFlags = mdk.SeekFlag.fromStart;
+  static const _kSeekFailed = -1;
+  static const _kSeekRetryDelay = Duration(milliseconds: 50);
   static List<String>? _decoders;
+  static List<String>? _audioBackends;
   static final _mdkLog = Logger('mdk');
   // _prevImpl: required if registerWith() can be invoked multiple times by user
   static VideoPlayerPlatform? _prevImpl;
@@ -175,6 +179,7 @@ class MdkVideoPlayerPlatform extends VideoPlayerPlatform {
       _globalOpts = options['global'];
       // TODO: _env => putenv
       _decoders = options['video.decoders'];
+      _audioBackends = (options['audioBackends'] as List?)?.cast<String>();
       _subtitleFontFile = options['subtitleFontFile'];
     }
 
@@ -367,9 +372,15 @@ class MdkVideoPlayerPlatform extends VideoPlayerPlatform {
       player.setProperty(key, value);
     });
 
-    if (_decoders != null) {
-      player.videoDecoders = _decoders!;
+    final decoders = videoDecodersOverride ?? _decoders;
+    if (decoders != null) {
+      player.videoDecoders = decoders;
     }
+    if (_audioBackends != null) {
+      player.audioBackends = _audioBackends!;
+    }
+    // 生成前オーバーライドのプロパティを prepare() 前に適用する
+    playerPropertyOverrides.forEach(player.setProperty);
     if (_lowLatency > 0) {
 // +nobuffer: the 1st key-frame packet is dropped. -nobuffer: high latency
       player.setProperty('avformat.fflags', '+nobuffer');
@@ -407,6 +418,25 @@ class MdkVideoPlayerPlatform extends VideoPlayerPlatform {
       ));
       //player.dispose(); // dispose for throw
       return -hashCode;
+    }
+    // FLAC添付カバー画像によるMDKネイティブ層のシークレース欠陥を回避する。
+    // mediaInfo取得またはsetActiveTracksが失敗しても、既存のmedia open error
+    // 処理へ混ぜず回避のみをスキップし、メディア再生全体は継続する。
+    try {
+      final attachedPictureTracks = disableFlacAttachedPictureTracks(
+        player.mediaInfo,
+        () => player.setActiveTracks(mdk.MediaType.video, const []),
+      );
+      if (attachedPictureTracks.isNotEmpty) {
+        _log.fine(
+          'player${player.nativeHandle} FLACの添付画像トラックを無効化します: '
+          '$attachedPictureTracks',
+        );
+      }
+    } catch (e) {
+      _log.fine(
+        'player${player.nativeHandle} FLAC添付画像トラックの無効化に失敗しました: $e',
+      );
     }
     // Waiting for video geometry can also outlive a cancelled network load.
     final videoGeometry =
@@ -650,6 +680,19 @@ class MdkVideoPlayerPlatform extends VideoPlayerPlatform {
     _players[playerId]?.videoDecoders = value;
   }
 
+  /// registerWith 時に確定したデフォルトの動画デコーダ一覧。未確定なら null。
+  List<String>? getDefaultVideoDecoders() =>
+      _decoders == null ? null : List.unmodifiable(_decoders!);
+
+  /// create() 時に _decoders の代わりに使う動画デコーダ一覧。null なら既定を使う。
+  /// BT.709 強制など「prepare 前にデコーダを確定させたい」用途向け。
+  /// プロセスグローバルのため、有効中に生成される全プレイヤーへ適用される点に注意。
+  static List<String>? videoDecodersOverride;
+
+  /// create() 時に prepare() 前へ追加適用するプレイヤープロパティ。
+  /// 例: {'video.avfilter': 'scale=...'}（avfilter は SW デコーダ限定）
+  static Map<String, String> playerPropertyOverrides = {};
+
   void record(int playerId, {String? to, String? format}) {
     _players[playerId]?.record(to: to, format: format);
   }
@@ -775,7 +818,15 @@ class MdkVideoPlayerPlatform extends VideoPlayerPlatform {
         return;
       }
     }
-    player.seek(position: position.inMilliseconds, flags: flags);
+    final result = await player.seek(
+      position: position.inMilliseconds,
+      flags: flags,
+    );
+    if (result != _kSeekFailed) return;
+
+    // MDK は初回 seek が一時的に失敗することがあるため、一度だけ再試行する。
+    await Future<void>.delayed(_kSeekRetryDelay);
+    await player.seek(position: position.inMilliseconds, flags: flags);
   }
 
   String _toUri(DataSource dataSource) {

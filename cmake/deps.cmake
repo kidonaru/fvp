@@ -287,9 +287,10 @@ endfunction()
 macro(fvp_setup_deps)
   fvp_version()
   if(WIN32)
-    set(MDK_SDK_PKG mdk-sdk-windows.7z)
+    # v0.41.0 release は vs2026 サフィックス付きの命名のみ提供される
+    set(MDK_SDK_PKG mdk-sdk-windows-vs2026.7z)
     if(CMAKE_CXX_COMPILER_ARCHITECTURE_ID MATCHES "[xX]64") # msvc
-      set(MDK_SDK_PKG mdk-sdk-windows-x64.7z)
+      set(MDK_SDK_PKG mdk-sdk-windows-x64-vs2026.7z)
     endif()
   elseif(ANDROID)
     set(MDK_SDK_PKG mdk-sdk-android.7z)
@@ -304,12 +305,32 @@ macro(fvp_setup_deps)
     endif()
   else()
   endif()
+  set(_FVP_DEFAULT_MDK_URL "https://github.com/wang-bin/mdk-sdk/releases/download/v0.41.0")
   _fvp_resolve_deps_archive("${MDK_SDK_PKG}" MDK_SDK_PKG)
+  # nightly は無固定で 10bit 紫化け等のリグレッションが混入するため、
+  # Apple 側 (darwin/fvp/Package.swift) と揃えた release タグへ固定する。
   _fvp_resolve_deps_options(
-    "https://sourceforge.net/projects/mdk-sdk/files/nightly"
+    "${_FVP_DEFAULT_MDK_URL}"
     FVP_DEPS_URL_EFFECTIVE
     FVP_DEPS_SHA256_EFFECTIVE
   )
+  # デフォルト URL 使用かつ SHA256 未指定のときは v0.41.0 リリースの検証済みハッシュを適用し、
+  # 旧バージョンの展開済みキャッシュが残っていても確実に再取得・再展開させる。
+  if("${FVP_DEPS_SHA256_EFFECTIVE}" STREQUAL "" AND "${FVP_DEPS_URL_EFFECTIVE}" STREQUAL "${_FVP_DEFAULT_MDK_URL}")
+    if("${MDK_SDK_PKG}" STREQUAL "mdk-sdk-windows-x64-vs2026.7z")
+      set(FVP_DEPS_SHA256_EFFECTIVE "423eb21a631ecbf563e30861b7af943c0e8238b09764fa27527f678b2a441254")
+    elseif("${MDK_SDK_PKG}" STREQUAL "mdk-sdk-windows-vs2026.7z")
+      set(FVP_DEPS_SHA256_EFFECTIVE "c592f44b5cb4a9bf3b13f08d92661640c12905a7e921675b7937b52d756956ea")
+    elseif("${MDK_SDK_PKG}" STREQUAL "mdk-sdk-android.7z")
+      set(FVP_DEPS_SHA256_EFFECTIVE "4e75c5bf59be2ad9c29765ed1032505fd7a745a9687cc0ed593f1b2f7b12b3f9")
+    elseif("${MDK_SDK_PKG}" STREQUAL "mdk-sdk-linux-x64.tar.xz")
+      set(FVP_DEPS_SHA256_EFFECTIVE "bda670d954f2b3ae0f0317294b1208e5eb9868f33ee1e9a3d51a054bbee32a2d")
+    elseif("${MDK_SDK_PKG}" STREQUAL "mdk-sdk-linux.tar.xz")
+      set(FVP_DEPS_SHA256_EFFECTIVE "1b94397a3f914a6c3a6cdf0e895fb18d7a1384a33797ac8b82c35cc52c347742")
+    elseif("${MDK_SDK_PKG}" STREQUAL "mdk-sdk-ohos.7z")
+      set(FVP_DEPS_SHA256_EFFECTIVE "007213bfa5d16a1e138c53158ad1caa9f172f44da3cb6986c8fe5fd9a1adfb16")
+    endif()
+  endif()
   set(MDK_SDK_URL "${FVP_DEPS_URL_EFFECTIVE}/${MDK_SDK_PKG}")
   get_filename_component(MDK_SDK_EXTRACT_DIR "${CMAKE_CURRENT_SOURCE_DIR}" REALPATH)
   set(MDK_SDK_SAVE "${MDK_SDK_EXTRACT_DIR}/${MDK_SDK_PKG}")
