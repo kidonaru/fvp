@@ -33,6 +33,54 @@ static void checkPcm() {
     assert(convert(planar, 0, 2, reinterpret_cast<BYTE*>(s24),
                    {SampleFormat::S32, 24}, 1) == S_OK);
     assert(s24[0] == INT32_MIN && s24[1] == 0x7fffff00 && s24[2] == 0x20000000);
+
+    // 5.1 / 7.1 のマスク候補と ITU-R BS.775 ダウンミックス係数を検証する
+    const auto masks51 = masksFor(6, KSAUDIO_SPEAKER_5POINT1_SURROUND);
+    assert(masks51.count == 2 &&
+           masks51.values[0] == KSAUDIO_SPEAKER_5POINT1_SURROUND &&
+           masks51.values[1] == KSAUDIO_SPEAKER_5POINT1);
+    const auto masks51Default = masksFor(6, 0);
+    assert(masks51Default.count == 2 &&
+           masks51Default.values[0] == KSAUDIO_SPEAKER_5POINT1_SURROUND &&
+           masks51Default.values[1] == KSAUDIO_SPEAKER_5POINT1);
+    const auto masks71 = masksFor(8, 0);
+    assert(masks71.count == 2 &&
+           masks71.values[0] == KSAUDIO_SPEAKER_7POINT1_SURROUND &&
+           masks71.values[1] == KSAUDIO_SPEAKER_7POINT1);
+
+    const auto dm51 = DownmixMatrix::build(6, KSAUDIO_SPEAKER_5POINT1_SURROUND);
+    assert(dm51.left[0] > 0.41 && dm51.right[0] == 0.0); // FL
+    assert(dm51.left[1] == 0.0 && dm51.right[1] > 0.41); // FR
+    assert(std::abs(dm51.left[2] - dm51.right[2]) < 1e-9 && dm51.left[2] > 0.29); // FC
+    assert(dm51.left[3] == 0.0 && dm51.right[3] == 0.0); // LFE 除外
+    assert(dm51.left[4] > 0.29 && dm51.right[4] == 0.0); // SL
+    assert(dm51.left[5] == 0.0 && dm51.right[5] > 0.29); // SR
+
+    // 5.1ch F32P → 2ch F32 ダウンミックス（全チャンネル 1.0 でクリップせず正規化 1.0 になる）
+    const float ch0[] = {1.0f, 1.0f};
+    const float ch1[] = {1.0f, 0.0f};
+    const float ch2[] = {1.0f, 0.0f};
+    const float ch3[] = {1.0f, 1.0f}; // LFE
+    const float ch4[] = {1.0f, 0.0f};
+    const float ch5[] = {1.0f, 0.0f};
+    AudioFrame surround(SampleFormat::F32P, 6, 48000, 2);
+    const uint8_t* spl[] = {
+        reinterpret_cast<const uint8_t*>(ch0),
+        reinterpret_cast<const uint8_t*>(ch1),
+        reinterpret_cast<const uint8_t*>(ch2),
+        reinterpret_cast<const uint8_t*>(ch3),
+        reinterpret_cast<const uint8_t*>(ch4),
+        reinterpret_cast<const uint8_t*>(ch5),
+    };
+    surround.setBuffers(spl, sizeof(ch0));
+    float stereoOut[4]{};
+    assert(convert(surround, 0, 2, reinterpret_cast<BYTE*>(stereoOut),
+                   {SampleFormat::F32, 32}, 1.0f, &dm51) == S_OK);
+    assert(std::abs(stereoOut[0] - 1.0f) < 1e-5f && std::abs(stereoOut[1] - 1.0f) < 1e-5f);
+    assert(std::abs(stereoOut[2] - static_cast<float>(dm51.left[0])) < 1e-5f && stereoOut[3] == 0.0f);
+    assert(convert(surround, 0, 2, reinterpret_cast<BYTE*>(stereoOut),
+                   {SampleFormat::F32, 32}, 0.5f, &dm51) == S_OK);
+    assert(std::abs(stereoOut[0] - 0.5f) < 1e-5f && std::abs(stereoOut[1] - 0.5f) < 1e-5f);
     puts("PCM OK");
 }
 

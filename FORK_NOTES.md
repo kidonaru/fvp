@@ -15,7 +15,7 @@
 ### Windows の WASAPI 排他出力
 
 - `MdkVideoPlayerPlatform.wasapiExclusiveOverride` を有効にすると、生成時に `onWasapiExclusiveFailure` を保存し、`prepare()` 前に排他出力を接続する。既定は無効。
-- `windows/wasapi_exclusive_sink.cpp` は MDK の `null` バックエンドと `onFrame<AudioFrame>` を使い、既定デバイスに元のサンプルレートで出力する。音量とミュートはソフトウェアで反映する。
+- `windows/wasapi_exclusive_sink.cpp` は MDK の `null` バックエンドと `onFrame<AudioFrame>` を使い、既定デバイスに元のサンプルレートで出力する。音量とミュートはソフトウェアで反映する。音声トラック切替等でチャンネル数やサンプルレートが変化した場合は排他エンドポイントを開き直し、2ch 専用デバイスなどで多チャンネル形式が拒否された場合のみ元のサンプルレートを維持したまま ITU-R BS.775 係数でステレオダウンミックスする。
 - 排他出力中の `Player.position` は WASAPI の再生時刻をミリ秒に換算して返す。
 - `lib/src/callbacks.cpp` と `lib/src/player.dart` が一時停止、シーク、破棄を MDK の操作前にシンクへ通知する。排他出力の失敗は `audio.wasapi_exclusive` イベントで伝え、呼び出し側が共有モードで開き直す。
 
