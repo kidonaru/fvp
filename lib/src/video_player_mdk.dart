@@ -48,7 +48,7 @@ class MdkVideoPlayer extends mdk.Player {
     await super.disposeAsync();
   }
 
-  MdkVideoPlayer() : super() {
+  MdkVideoPlayer({void Function(int, String)? onWasapiFailure}) : super() {
     onMediaStatus.listen((event) {
       if (streamCtl.isClosed) return;
       final oldValue = event.oldValue;
@@ -92,7 +92,9 @@ class MdkVideoPlayer extends mdk.Player {
       if (streamCtl.isClosed) return;
       _log.fine(
           '$hashCode player$nativeHandle onEvent: ${ev.category} - ${ev.detail} - ${ev.error}');
-      if (ev.category == "reader.buffering") {
+      if (ev.category == 'audio.wasapi_exclusive') {
+        onWasapiFailure?.call(ev.error, ev.detail);
+      } else if (ev.category == "reader.buffering") {
         final pos = position;
         final bufLen = buffered();
         streamCtl.add(
@@ -351,7 +353,9 @@ class MdkVideoPlayerPlatform extends VideoPlayerPlatform {
   Future<int?> _create(DataSource dataSource, VideoViewType viewType) async {
     final cancellation = currentFvpCreateCancellation;
     final uri = _toUri(dataSource);
-    final player = MdkVideoPlayer();
+    final exclusive = Platform.isWindows && wasapiExclusiveOverride;
+    final onFailure = exclusive ? onWasapiExclusiveFailure : null;
+    final player = MdkVideoPlayer(onWasapiFailure: onFailure);
     _log.fine('$hashCode player${player.nativeHandle} create($uri)');
 
     //player.setProperty("keep_open", "1");
@@ -376,7 +380,9 @@ class MdkVideoPlayerPlatform extends VideoPlayerPlatform {
     if (decoders != null) {
       player.videoDecoders = decoders;
     }
-    if (_audioBackends != null) {
+    if (exclusive && !player.enableWasapiExclusive()) {
+      onFailure?.call(-1, 'WASAPI 排他出力を接続できませんでした');
+    } else if (!exclusive && _audioBackends != null) {
       player.audioBackends = _audioBackends!;
     }
     // 生成前オーバーライドのプロパティを prepare() 前に適用する
@@ -688,6 +694,12 @@ class MdkVideoPlayerPlatform extends VideoPlayerPlatform {
   /// BT.709 強制など「prepare 前にデコーダを確定させたい」用途向け。
   /// プロセスグローバルのため、有効中に生成される全プレイヤーへ適用される点に注意。
   static List<String>? videoDecodersOverride;
+
+  /// Windows で次に生成するプレイヤーに WASAPI 排他出力を指定する。
+  static bool wasapiExclusiveOverride = false;
+
+  /// プレイヤー生成時に保持し、排他出力の失敗時に HRESULT と理由を通知する。
+  static void Function(int error, String detail)? onWasapiExclusiveFailure;
 
   /// create() 時に prepare() 前へ追加適用するプレイヤープロパティ。
   /// 例: {'video.avfilter': 'scale=...'}（avfilter は SW デコーダ限定）

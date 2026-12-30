@@ -20,6 +20,8 @@ set(PLUGIN_NAME "fvp_plugin")
 list(APPEND PLUGIN_SOURCES
   "fvp_plugin.cpp"
   "fvp_plugin.h"
+  "wasapi_exclusive_sink.cpp"
+  "wasapi_exclusive_sink.h"
 )
 
 string(TIMESTAMP COPYRIGHT_YEAR "%Y")
@@ -57,15 +59,15 @@ target_include_directories(${PLUGIN_NAME} INTERFACE
   "${CMAKE_CURRENT_SOURCE_DIR}/include")
 target_link_libraries(${PLUGIN_NAME} PRIVATE flutter flutter_wrapper_plugin)
 target_compile_options(${PLUGIN_NAME} PRIVATE "$<$<COMPILE_LANGUAGE:CXX>:-D_DISABLE_CONSTEXPR_MUTEX_CONSTRUCTOR=1>")
-target_compile_options(${PLUGIN_NAME} PRIVATE "$<$<COMPILE_LANGUAGE:C,CXX>:-Os;-GR-;-EHs-c-a->")
+target_compile_options(${PLUGIN_NAME} PRIVATE "$<$<COMPILE_LANGUAGE:C,CXX>:-Os;-GR->")
 if(MSVC)
-  target_compile_options(${PLUGIN_NAME} PRIVATE /utf-8)
+  target_compile_options(${PLUGIN_NAME} PRIVATE /utf-8 /EHsc)
 endif()
-target_link_options(${PLUGIN_NAME} PRIVATE -opt:ref,icf,lbr)
+target_link_options(${PLUGIN_NAME} PRIVATE -incremental:no -opt:ref,icf,lbr)
 
 include(../cmake/deps.cmake)
 fvp_setup_deps()
-target_link_libraries(${PLUGIN_NAME} PRIVATE mdk)
+target_link_libraries(${PLUGIN_NAME} PRIVATE mdk ole32 avrt)
 
 # List of absolute paths to libraries that should be bundled with the plugin.
 # This list could contain prebuilt libraries, or libraries created by an

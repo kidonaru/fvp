@@ -59,6 +59,16 @@ abstract class Libfvp {
   }
 
   static final instance = _load();
+  static final wasapiAttach = instance
+      .lookupFunction<Bool Function(Int64), bool Function(int)>('MdkWasapiAttach');
+  static final wasapiSetVolume = instance.lookupFunction<
+      Void Function(Int64, Float), void Function(int, double)>('MdkWasapiSetVolume');
+  static final wasapiPause = instance.lookupFunction<
+      Void Function(Int64, Bool), void Function(int, bool)>('MdkWasapiPause');
+  static final wasapiStop = instance
+      .lookupFunction<Void Function(Int64), void Function(int)>('MdkWasapiStop');
+  static final wasapiPosition = instance.lookupFunction<Double Function(Int64),
+      double Function(int)>('MdkWasapiPosition');
   static final setKey = instance.lookupFunction<Void Function(Pointer<Char>),
       void Function(Pointer<Char>)>('MdkSetKey');
   static final registerPort = instance.lookupFunction<

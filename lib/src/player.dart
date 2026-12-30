@@ -179,6 +179,7 @@ class Player {
       textureId.dispose();
       return;
     }
+    if (_wasapiExclusive) Libfvp.wasapiStop(nativeHandle);
     await updateTexture(width: -1);
     state = PlaybackState.stopped;
     Libfvp.unregisterPort(nativeHandle);
@@ -254,6 +255,7 @@ class Player {
   /// Mute the audio or not
   set mute(bool value) {
     _mute = value;
+    if (_wasapiExclusive) Libfvp.wasapiSetVolume(nativeHandle, value ? 0 : _volume);
     _player.ref.setMute.asFunction<void Function(Pointer<mdkPlayer>, bool)>(
         isLeaf: true)(_player.ref.object, value);
   }
@@ -264,6 +266,7 @@ class Player {
   /// Set audio volume value. 1.0 is source value
   set volume(double value) {
     _volume = value;
+    if (_wasapiExclusive) Libfvp.wasapiSetVolume(nativeHandle, _mute ? 0 : value);
     _player.ref.setVolume
             .asFunction<void Function(Pointer<mdkPlayer>, double)>()(
         _player.ref.object, value);
@@ -271,6 +274,12 @@ class Player {
 
   /// Audio volume value
   double get volume => _volume;
+
+  /// Windows の排他出力を prepare() 前に接続する。
+  bool enableWasapiExclusive() {
+    _wasapiExclusive = Platform.isWindows && Libfvp.wasapiAttach(nativeHandle);
+    return _wasapiExclusive;
+  }
 
   /// Set the audio renderer. Can be 'AudioTrack', 'OpenSL' on android.
   set audioBackends(List<String> value) {
@@ -343,6 +352,9 @@ class Player {
   /// https://github.com/wang-bin/mdk-sdk/wiki/Player-APIs#void-setstateplaybackstate-value
   set state(PlaybackState value) {
     _state = value;
+    if (_wasapiExclusive && value != PlaybackState.stopped) {
+      Libfvp.wasapiPause(nativeHandle, value != PlaybackState.playing);
+    }
     _player.ref.setState.asFunction<void Function(Pointer<mdkPlayer>, int)>()(
         _player.ref.object, value.rawValue);
   }
@@ -376,8 +388,13 @@ class Player {
 
   /// Get current playback position in milliseconds relative to media's first timestamp.
   /// https://github.com/wang-bin/mdk-sdk/wiki/Player-APIs#int64_t-position-const
-  int get position => _player.ref.position
-      .asFunction<int Function(Pointer<mdkPlayer>)>()(_player.ref.object);
+  int get position {
+    if (_wasapiExclusive) {
+      return (Libfvp.wasapiPosition(nativeHandle) * 1000).round();
+    }
+    return _player.ref.position
+        .asFunction<int Function(Pointer<mdkPlayer>)>()(_player.ref.object);
+  }
 
   /// Playback speed. 1.0 is original speed.
   set playbackRate(double value) {
@@ -851,6 +868,7 @@ class Player {
   Future<bool> Function()? _prepareCb;
 
   bool _mute = false;
+  bool _wasapiExclusive = false;
   double _volume = 1.0;
   String _media = "";
   List<String> _adec = ["auto"];

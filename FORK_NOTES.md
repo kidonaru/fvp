@@ -12,6 +12,13 @@
 
 ## 上流からの改変点
 
+### Windows の WASAPI 排他出力
+
+- `MdkVideoPlayerPlatform.wasapiExclusiveOverride` を有効にすると、生成時に `onWasapiExclusiveFailure` を保存し、`prepare()` 前に排他出力を接続する。既定は無効。
+- `windows/wasapi_exclusive_sink.cpp` は MDK の `null` バックエンドと `onFrame<AudioFrame>` を使い、既定デバイスに元のサンプルレートで出力する。音量とミュートはソフトウェアで反映する。
+- 排他出力中の `Player.position` は WASAPI の再生時刻をミリ秒に換算して返す。
+- `lib/src/callbacks.cpp` と `lib/src/player.dart` が一時停止、シーク、破棄を MDK の操作前にシンクへ通知する。排他出力の失敗は `audio.wasapi_exclusive` イベントで伝え、呼び出し側が共有モードで開き直す。
+
 ### Windows ログの UTF-8 正規化と MSVC `/utf-8` 指定
 
 - `lib/src/callbacks.cpp`: Windows の MDK ログが ACP で来た場合のみ UTF-8 へ変換し、`Dart_CObject_kString` の文字化け・例外を防ぐ。
@@ -43,5 +50,27 @@
 
 ```powershell
 flutter test
-flutter analyze lib/src/video_player_mdk.dart lib/src/player.dart lib/src/controller.dart lib/src/flac_attached_picture.dart test/flac_attached_picture_test.dart
+flutter analyze lib/src/video_player_mdk.dart lib/src/player.dart lib/src/lib.dart lib/src/controller.dart lib/src/flac_attached_picture.dart test
+```
+
+### Windows 実機での排他出力テスト
+
+親リポジトリの `app` で `flutter build windows --debug` を実行し、`sample/sample.flac` を用意する。
+既定デバイスが 12345 Hz の排他出力をサポートしない環境で、`third_party/fvp` から次を実行する。
+テストは一時停止中の FLAC の再生位置と、無音 WAV の再生で Dart に届く `AUDCLNT_E_UNSUPPORTED_FORMAT` を確認する。
+
+```powershell
+$env:PATH = (Resolve-Path ../../app/build/windows/x64/runner/Debug).Path + ';' + $env:PATH
+flutter test test/wasapi_windows_smoke.dart --timeout 1m
+```
+
+PCM の直接コピー、ゲイン、平面形式の変換は C++ 単体で検証できる。
+Visual Studio の x64 開発者用 PowerShell で `third_party/fvp` から実行する。
+最後のコマンドは既定デバイスを占有して小音量で再生し、一時停止、シーク、再生中の二重取得拒否、停止後の再取得を調べる。
+
+```powershell
+$env:PATH = (Resolve-Path windows/mdk-sdk/bin/x64).Path + ';' + $env:PATH
+cl /nologo /std:c++20 /EHsc /W4 /WX /wd4100 /utf-8 /Iwindows/mdk-sdk/include test/wasapi_exclusive_test.cpp /Fo"$env:TEMP/wasapi.obj" /Fe"$env:TEMP/wasapi.exe" /link windows/mdk-sdk/lib/x64/mdk.lib avrt.lib ole32.lib
+& "$env:TEMP/wasapi.exe"
+& "$env:TEMP/wasapi.exe" ../../sample/sample.flac ../../sample/sample.mp4
 ```

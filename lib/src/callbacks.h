@@ -24,6 +24,11 @@ FVP_EXPORT void MdkCallbacksUnregisterPort(int64_t handle);
 #ifdef _WIN32
 FVP_EXPORT void MdkCallbacksStartup();
 FVP_EXPORT void MdkCallbacksShutdown();
+FVP_EXPORT bool MdkWasapiAttach(int64_t handle);
+FVP_EXPORT void MdkWasapiSetVolume(int64_t handle, float volume);
+FVP_EXPORT void MdkWasapiPause(int64_t handle, bool paused);
+FVP_EXPORT void MdkWasapiStop(int64_t handle);
+FVP_EXPORT double MdkWasapiPosition(int64_t handle);
 #endif
 FVP_EXPORT void MdkCallbacksRegisterType(int64_t handle, int type, bool reply);
 FVP_EXPORT void MdkCallbacksUnregisterType(int64_t handle, int type);

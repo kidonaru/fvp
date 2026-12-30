@@ -13,6 +13,7 @@
 #include <iostream>
 #include <thread>
 #ifdef _WIN32
+#include "../../windows/wasapi_exclusive_sink.h"
 #include <windows.h>
 #endif
 #include "dart_api_types.h"
@@ -137,6 +138,10 @@ public:
     condition_variable cv[int(CallbackType::Count)];
 
     mdk::State oldState = mdk::State::Stopped;
+#ifdef _WIN32
+    function<void(int, const char*)> wasapiFailure;
+    unique_ptr<WasapiExclusiveSink> wasapi;
+#endif
 };
 
 static unordered_map<int64_t, shared_ptr<Player>> players;
@@ -254,7 +259,7 @@ FVP_EXPORT void MdkCallbacksRegisterPort(int64_t handle, void* post_c_object, in
 
     auto wp = weak_ptr<Player>(player);
     const auto callbackState = player->callbackState;
-    player->onEvent([=](const mdk::MediaEvent& e){
+    auto postEvent = [=](int64_t error, const char* category, const char* description){
         Player::CallbackGuard callback(wp, callbackState);
         if (!callback)
             return false;
@@ -271,19 +276,19 @@ FVP_EXPORT void MdkCallbacksRegisterPort(int64_t handle, void* post_c_object, in
         Dart_CObject err{
             .type = Dart_CObject_kInt64,
             .value = {
-                .as_int64 = (int64_t)e.error,
+                .as_int64 = error,
             }
         };
         Dart_CObject cat{
             .type = Dart_CObject_kString,
             .value = {
-                .as_string = e.category.data(),
+                .as_string = category,
             }
         };
         Dart_CObject detail{
             .type = Dart_CObject_kString,
             .value = {
-                .as_string = e.detail.data(),
+                .as_string = description,
             }
         };
         Dart_CObject* arr[] = { &t, &err, &cat, &detail };
@@ -301,7 +306,15 @@ FVP_EXPORT void MdkCallbacksRegisterPort(int64_t handle, void* post_c_object, in
             return false;
         }
         return false;
+    };
+    player->onEvent([postEvent](const mdk::MediaEvent& e){
+        return postEvent(e.error, e.category.data(), e.detail.data());
     });
+#ifdef _WIN32
+    player->wasapiFailure = [postEvent](int error, const char* detail){
+        postEvent(error, "audio.wasapi_exclusive", detail);
+    };
+#endif
 
     player->onStateChanged([=](mdk::State s){
         Player::CallbackGuard callback(wp, callbackState);
@@ -497,11 +510,66 @@ FVP_EXPORT void MdkCallbacksUnregisterPort(int64_t handle)
     }
 
     auto sp = it->second;
+#ifdef _WIN32
+    if (sp->wasapi)
+        sp->wasapi->detach(*sp);
+#endif
     sp->stopCallbacks();
     players.erase(it);
 }
 
 #ifdef _WIN32
+FVP_EXPORT bool MdkWasapiAttach(int64_t handle)
+{
+    const auto it = players.find(handle);
+    if (it == players.end())
+        return false;
+    auto& player = *it->second;
+    if (player.wasapi)
+        return true;
+    try {
+        player.wasapi = make_unique<WasapiExclusiveSink>(player.wasapiFailure);
+        player.wasapi->attach(player);
+        return true;
+    } catch (...) {
+        if (player.wasapi) {
+            player.wasapi->detach(player);
+            player.wasapi.reset();
+        }
+        return false;
+    }
+}
+
+static WasapiExclusiveSink* wasapiSink(int64_t handle)
+{
+    const auto it = players.find(handle);
+    return it == players.end() ? nullptr : it->second->wasapi.get();
+}
+
+FVP_EXPORT void MdkWasapiSetVolume(int64_t handle, float volume)
+{
+    if (auto sink = wasapiSink(handle))
+        sink->setVolume(volume);
+}
+
+FVP_EXPORT void MdkWasapiPause(int64_t handle, bool paused)
+{
+    if (auto sink = wasapiSink(handle))
+        sink->pause(paused);
+}
+
+FVP_EXPORT void MdkWasapiStop(int64_t handle)
+{
+    if (auto sink = wasapiSink(handle))
+        sink->stop();
+}
+
+FVP_EXPORT double MdkWasapiPosition(int64_t handle)
+{
+    const auto sink = wasapiSink(handle);
+    return sink ? sink->position() : 0.0;
+}
+
 FVP_EXPORT void MdkCallbacksShutdown()
 {
     const scoped_lock lifecycleLock(pluginLifecycleMutex);
@@ -666,6 +734,10 @@ FVP_EXPORT bool MdkSeek(int64_t handle, int64_t pos, int64_t seekFlags, void* po
     const auto postCObject = reinterpret_cast<bool(*)(Dart_Port, Dart_CObject*)>(post_c_object);
     const auto postGeneration = currentDartPostGeneration();
     auto sp = it->second;
+#ifdef _WIN32
+    if (sp->wasapi)
+        sp->wasapi->seek(pos);
+#endif
     return sp->seek(pos, mdk::SeekFlag(seekFlags), [=](int64_t position){
         Dart_CObject t{
             .type = Dart_CObject_kInt64,
