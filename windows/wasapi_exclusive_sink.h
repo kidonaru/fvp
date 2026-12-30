@@ -16,6 +16,9 @@ public:
     double position() const;
     void pause(bool paused);
     void seek(int64_t positionMs);
+    uint64_t beginSeek(int64_t positionMs);
+    void onMediaStatus(mdk::MediaStatus oldValue, mdk::MediaStatus newValue);
+    void completeSeek(uint64_t serial, int64_t resultMs);
     void stop();
 
 private:

@@ -378,6 +378,10 @@ FVP_EXPORT void MdkCallbacksRegisterPort(int64_t handle, void* post_c_object, in
         if (!callback)
             return false;
         auto p = callback.get();
+#ifdef _WIN32
+        if (p->wasapi)
+            p->wasapi->onMediaStatus(oldValue, newValue);
+#endif
         const auto type = int(CallbackType::MediaStatus);
         if (!(p->callbackTypes.load(memory_order::acquire) & (1 << type)))
             return true;
@@ -735,10 +739,15 @@ FVP_EXPORT bool MdkSeek(int64_t handle, int64_t pos, int64_t seekFlags, void* po
     const auto postGeneration = currentDartPostGeneration();
     auto sp = it->second;
 #ifdef _WIN32
+    uint64_t seekSerial = 0;
     if (sp->wasapi)
-        sp->wasapi->seek(pos);
+        seekSerial = sp->wasapi->beginSeek(pos);
 #endif
     return sp->seek(pos, mdk::SeekFlag(seekFlags), [=](int64_t position){
+#ifdef _WIN32
+        if (sp->wasapi)
+            sp->wasapi->completeSeek(seekSerial, position);
+#endif
         Dart_CObject t{
             .type = Dart_CObject_kInt64,
             .value = {

@@ -81,6 +81,20 @@ static void checkPcm() {
     assert(convert(surround, 0, 2, reinterpret_cast<BYTE*>(stereoOut),
                    {SampleFormat::F32, 32}, 0.5f, &dm51) == S_OK);
     assert(std::abs(stereoOut[0] - 0.5f) < 1e-5f && std::abs(stereoOut[1] - 0.5f) < 1e-5f);
+    // シーク中は旧フレームを破棄し、多重シーク時は最後の完了までゲートを閉じ続けることを検証する
+    {
+        WasapiExclusiveSink gated([](int, const char*) {});
+        const auto s1 = gated.beginSeek(10000);
+        const auto s2 = gated.beginSeek(20000);
+        assert(gated.position() == 20.0);
+        // 先行シークの Seeking 解除通知ではまだ解除されない
+        gated.onMediaStatus(mdk::MediaStatus::Seeking, mdk::MediaStatus::Loaded);
+        assert(gated.position() == 20.0);
+        gated.completeSeek(s1, -2);
+        // 残り 1 件になってからの Seeking 解除でゲートが開く
+        gated.onMediaStatus(mdk::MediaStatus::Seeking, mdk::MediaStatus::Loaded);
+        gated.completeSeek(s2, 20000);
+    }
     puts("PCM OK");
 }
 
@@ -114,12 +128,21 @@ static bool checkPlayback(const char* path) {
     std::this_thread::sleep_for(250ms);
     const auto held = sink.position();
     sink.setVolume(0.025f);
-    sink.seek(3000);
-    player.seek(3000);
+    const auto s1 = sink.beginSeek(3000);
+    player.onMediaStatus([&](mdk::MediaStatus o, mdk::MediaStatus n) {
+        sink.onMediaStatus(o, n);
+        return true;
+    });
+    player.seek(3000, mdk::SeekFlag::FromStart, [&](int64_t r) { sink.completeSeek(s1, r); });
     sink.pause(false);
     player.set(mdk::State::Playing);
     std::this_thread::sleep_for(900ms);
     const auto after = sink.position();
+    // 再生中の前方・後方シークで時計が追従することを確認する
+    const auto s2 = sink.beginSeek(1000);
+    player.seek(1000, mdk::SeekFlag::FromStart, [&](int64_t r) { sink.completeSeek(s2, r); });
+    std::this_thread::sleep_for(700ms);
+    const auto back = sink.position();
     sink.stop();
     player.set(mdk::State::Stopped);
     const bool stopped = player.waitFor(mdk::State::Stopped, 1000);
@@ -128,10 +151,11 @@ static bool checkPlayback(const char* path) {
     const auto reopened = next.open(probe);
     printf("再生中の再取得 %08x 停止後 %08x\n",
            static_cast<unsigned>(busy), static_cast<unsigned>(reopened));
-    printf("%s 再生 %.3f 一時停止 %.3f → %.3f シーク後 %.3f 停止 %d\n",
-           path, before, paused, held, after, stopped);
+    printf("%s 再生 %.3f 一時停止 %.3f → %.3f シーク後 %.3f 後方シーク %.3f 停止 %d\n",
+           path, before, paused, held, after, back, stopped);
     return !error && busy == AUDCLNT_E_DEVICE_IN_USE && SUCCEEDED(reopened) &&
-           before > 0 && paused == held && after >= 3 && after < 4.5 && stopped;
+           before > 0 && paused == held && after >= 3 && after < 4.5 &&
+           back >= 1 && back < 2.5 && stopped;
 }
 
 int main(int argc, char** argv) {

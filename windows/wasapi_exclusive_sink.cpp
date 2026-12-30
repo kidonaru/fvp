@@ -458,6 +458,7 @@ struct Endpoint {
 struct WasapiExclusiveSink::Impl {
     enum class State { Idle, Active, Paused, Draining, Failed, Stopped };
     static constexpr size_t kQueueCapacity = 256;
+    static constexpr double kPtsDiscontinuitySec = 0.25;
 
     explicit Impl(Failure fn) : failure(std::move(fn)) {}
 
@@ -470,6 +471,10 @@ struct WasapiExclusiveSink::Impl {
     State state = State::Paused;
     State resume = State::Idle;
     uint64_t generation = 0;
+    bool seeking = false;
+    int activeSeeks = 0;
+    bool hasExpectedPts = false;
+    double expectedNextPts = 0;
     std::array<AudioFrame, kQueueCapacity> queue;
     size_t head = 0;
     size_t size = 0;
@@ -485,9 +490,14 @@ struct WasapiExclusiveSink::Impl {
     }
 
     double now() const {
-        if (state == State::Idle)
+        if (state == State::Idle && !seeking)
             return position + std::chrono::duration<double>(Time::now() - anchor).count();
         return position;
+    }
+
+    bool isDiscontinuity(const AudioFrame& frame) const {
+        const double ts = frame.timestamp();
+        return hasExpectedPts && ts >= 0 && std::abs(ts - expectedNextPts) > kPtsDiscontinuitySec;
     }
 
     void wake() {
@@ -504,12 +514,15 @@ struct WasapiExclusiveSink::Impl {
         }
         queuedSamples = 0;
         offset = 0;
+        hasExpectedPts = false;
         wake();
     }
 
     int push(const AudioFrame& frame) {
         if (!frame) return 0;
         std::unique_lock lock(mutex);
+        // シーク完了前に流れてくる旧位置のフレームは破棄し、時計の逆戻りと映像同期破綻を防ぐ
+        if (seeking) return 0;
         const auto ticket = generation;
         if (frame.timestamp() == mdk::TimestampEOS) {
             if (done() || state == State::Paused || state == State::Idle) return 0;
@@ -523,10 +536,10 @@ struct WasapiExclusiveSink::Impl {
         // TrueHD などの小フレーム(40サンプル)でも約 200ms 分を確保しつつ、大フレームでの過剰バッファを防ぐ
         const size_t maxSamples = static_cast<size_t>(std::max(4096, frame.sampleRate() / 5));
         space.wait(lock, [&] {
-            return done() || ticket != generation || state == State::Paused ||
+            return done() || seeking || ticket != generation || state == State::Paused ||
                 (size < queue.size() && (size < 4 || queuedSamples < maxSamples));
         });
-        if (done() || ticket != generation || size == queue.size()) return 0;
+        if (done() || seeking || ticket != generation || size == queue.size()) return 0;
         if (state == State::Idle) state = State::Active;
         if (state == State::Paused) resume = State::Active;
         queue[(head + size++) % queue.size()] = frame;
@@ -544,6 +557,14 @@ struct WasapiExclusiveSink::Impl {
             const auto& frame = queue[head];
             if (!device.matches(frame)) break;
             const auto samples = static_cast<UINT32>(frame.samplesPerChannel());
+            if (offset == 0) {
+                if (isDiscontinuity(frame)) break;
+                const double ts = frame.timestamp();
+                if (ts >= 0) {
+                    expectedNextPts = ts + static_cast<double>(samples) / static_cast<double>(device.rate);
+                    hasExpectedPts = true;
+                }
+            }
             const auto count = std::min(samples - offset, device.periodFrames - written);
             hr = convert(frame, offset, count, buffer + written * device.block,
                          device.format, volume.load(),
@@ -591,6 +612,7 @@ struct WasapiExclusiveSink::Impl {
                     }
                     current = generation;
                     submitted = lastSample = 0;
+                    hasExpectedPts = false;
                     ready = false;
                 }
             }
@@ -598,6 +620,7 @@ struct WasapiExclusiveSink::Impl {
                 if (device.client && size && !device.matches(queue[head])) {
                     device.close();
                     submitted = lastSample = 0;
+                    hasExpectedPts = false;
                     ready = false;
                 }
                 if (!device.client) {
@@ -613,6 +636,7 @@ struct WasapiExclusiveSink::Impl {
                 }
                 if (!submitted) {
                     origin = position = queue[head].timestamp();
+                    hasExpectedPts = false;
                     UINT32 written;
                     const auto hr = fill(device, written);
                     if (FAILED(hr)) return hr;
@@ -642,6 +666,19 @@ struct WasapiExclusiveSink::Impl {
                     device.close();
                     running = false;
                     submitted = lastSample = 0;
+                    hasExpectedPts = false;
+                    continue;
+                }
+                if (size && offset == 0 && isDiscontinuity(queue[head])) {
+                    // シーク・ループ等で PTS が不連続に飛んだら時計を新フレーム基準へ合わせ直す
+                    hr = device.client->Stop();
+                    if (FAILED(hr)) return hr;
+                    hr = device.client->Reset();
+                    if (FAILED(hr)) return hr;
+                    ResetEvent(device.ready.handle);
+                    running = false;
+                    submitted = lastSample = 0;
+                    hasExpectedPts = false;
                     continue;
                 }
                 UINT32 written;
@@ -736,9 +773,42 @@ void WasapiExclusiveSink::seek(int64_t positionMs) {
     else impl_->state = Impl::State::Idle;
 }
 
+uint64_t WasapiExclusiveSink::beginSeek(int64_t positionMs) {
+    std::lock_guard lock(impl_->mutex);
+    if (impl_->done()) return 0;
+    ++impl_->activeSeeks;
+    impl_->seeking = true;
+    impl_->clear();
+    impl_->position = static_cast<double>(positionMs) / 1000.0;
+    impl_->anchor = Impl::Time::now();
+    if (impl_->state == Impl::State::Paused) impl_->resume = Impl::State::Idle;
+    else impl_->state = Impl::State::Idle;
+    return static_cast<uint64_t>(impl_->activeSeeks);
+}
+
+void WasapiExclusiveSink::onMediaStatus(mdk::MediaStatus oldValue, mdk::MediaStatus newValue) {
+    if (!mdk::flags_removed(oldValue, newValue, mdk::MediaStatus::Seeking)) return;
+    std::lock_guard lock(impl_->mutex);
+    if (impl_->done() || !impl_->seeking || impl_->activeSeeks > 1) return;
+    impl_->seeking = false;
+    impl_->anchor = Impl::Time::now();
+}
+
+void WasapiExclusiveSink::completeSeek(uint64_t, int64_t) {
+    std::lock_guard lock(impl_->mutex);
+    if (impl_->done()) return;
+    if (impl_->activeSeeks > 0) --impl_->activeSeeks;
+    if (impl_->activeSeeks == 0 && impl_->seeking) {
+        impl_->seeking = false;
+        impl_->anchor = Impl::Time::now();
+    }
+}
+
 void WasapiExclusiveSink::stop() {
     {
         std::lock_guard lock(impl_->mutex);
+        impl_->activeSeeks = 0;
+        impl_->seeking = false;
         impl_->state = Impl::State::Stopped;
         impl_->clear();
     }
