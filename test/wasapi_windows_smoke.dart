@@ -37,6 +37,19 @@ void main() {
         position: 1234, flags: const SeekFlag(SeekFlag.fromStart));
     expect(result, greaterThanOrEqualTo(0));
     expect(player.position, 1234);
+
+    // 終端後の再 prepare 相当で現在位置より前へ prepare したとき、
+    // WASAPI 排他シンクの時計も巻き戻り一時停止保持されること
+    expect(
+      await player.prepare(
+        position: 500,
+        flags: const SeekFlag(SeekFlag.fromStart),
+      ),
+      greaterThanOrEqualTo(0),
+    );
+    expect(player.position, 500);
+    await Future<void>.delayed(const Duration(milliseconds: 100));
+    expect(player.position, 500);
   });
 
   test('12345 Hz の排他出力失敗を Dart に通知する', () async {

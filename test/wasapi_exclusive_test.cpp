@@ -94,6 +94,12 @@ static void checkPcm() {
         // 残り 1 件になってからの Seeking 解除でゲートが開く
         gated.onMediaStatus(mdk::MediaStatus::Seeking, mdk::MediaStatus::Loaded);
         gated.completeSeek(s2, 20000);
+        // 終端後の再 prepare 相当で pause(true) + seek(pos) を呼ぶと時計が巻き戻り停止保持される
+        gated.pause(true);
+        gated.seek(5000);
+        assert(gated.position() == 5.0);
+        std::this_thread::sleep_for(50ms);
+        assert(gated.position() == 5.0);
     }
     puts("PCM OK");
 }

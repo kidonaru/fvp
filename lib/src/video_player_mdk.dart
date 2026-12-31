@@ -37,6 +37,8 @@ const _kDefaultMdkKey =
 class MdkVideoPlayer extends mdk.Player {
   final streamCtl = StreamController<VideoEvent>();
   bool _initialized = false;
+  bool _repreparingForSeek = false;
+  Future<void>? _reprepareFuture;
 
   @override
   void dispose() => unawaited(disposeAsync());
@@ -109,6 +111,13 @@ class MdkVideoPlayer extends mdk.Player {
       if (streamCtl.isClosed) return;
       _log.fine(
           '$hashCode player$nativeHandle onPlaybackStateChanged: ${event.oldValue} => ${event.newValue}');
+      if (_repreparingForSeek) {
+        if (event.oldValue == mdk.PlaybackState.playing &&
+            event.newValue == mdk.PlaybackState.paused) {
+          _repreparingForSeek = false;
+        }
+        return;
+      }
       if (event.newValue == mdk.PlaybackState.stopped) {
         // FIXME: keep_open no stopped
         streamCtl.add(VideoEvent(eventType: VideoEventType.completed));
@@ -557,7 +566,14 @@ class MdkVideoPlayerPlatform extends VideoPlayerPlatform {
 
   @override
   Future<void> play(int playerId) async {
-    _players[playerId]?.state = mdk.PlaybackState.playing;
+    final player = _players[playerId];
+    if (player == null) return;
+    if (player._reprepareFuture != null) {
+      await player._reprepareFuture;
+      if (!identical(_players[playerId], player)) return;
+    }
+    player._repreparingForSeek = false;
+    player.state = mdk.PlaybackState.playing;
   }
 
   @override
@@ -820,6 +836,11 @@ class MdkVideoPlayerPlatform extends VideoPlayerPlatform {
     final player = _players[playerId];
     if (player == null) return;
 
+    if (player._reprepareFuture != null) {
+      await player._reprepareFuture;
+      if (!identical(_players[playerId], player)) return;
+    }
+
     if (player.isLive) {
       final bufMax = player.buffered();
       final pos = player.position;
@@ -830,6 +851,20 @@ class MdkVideoPlayerPlatform extends VideoPlayerPlatform {
         return;
       }
     }
+
+    final status = player.mediaStatus;
+    if (!status.test(mdk.MediaStatus.loaded) &&
+        !status.test(mdk.MediaStatus.loading)) {
+      final durationMs = player.mediaInfo.duration;
+      // 終端到達直後に VideoPlayerController が呼ぶ seekTo(duration) では
+      // 既に最終フレームを表示済みのため再ロードしない（再 EOS 連鎖も防ぐ）。
+      if (durationMs > 0 && position.inMilliseconds >= durationMs) {
+        return;
+      }
+      await _reprepareAtPosition(player, position, flags);
+      return;
+    }
+
     final result = await player.seek(
       position: position.inMilliseconds,
       flags: flags,
@@ -839,6 +874,27 @@ class MdkVideoPlayerPlatform extends VideoPlayerPlatform {
     // MDK は初回 seek が一時的に失敗することがあるため、一度だけ再試行する。
     await Future<void>.delayed(_kSeekRetryDelay);
     await player.seek(position: position.inMilliseconds, flags: flags);
+  }
+
+  /// 終端到達で unloaded になったメディアを指定位置から一時停止状態で再ロードする。
+  Future<void> _reprepareAtPosition(
+      MdkVideoPlayer player, Duration position, mdk.SeekFlag flags) {
+    final future = () async {
+      player._repreparingForSeek = true;
+      final ret = await player.prepare(
+        position: position.inMilliseconds,
+        flags: flags,
+      );
+      if (ret < 0) {
+        player._repreparingForSeek = false;
+      }
+    }();
+    player._reprepareFuture = future;
+    return future.whenComplete(() {
+      if (identical(player._reprepareFuture, future)) {
+        player._reprepareFuture = null;
+      }
+    });
   }
 
   String _toUri(DataSource dataSource) {

@@ -27,6 +27,7 @@
 ### シーク処理の安定化と dispose 時の seek 待機
 
 - `lib/src/video_player_mdk.dart`: `_seekFlags` から `inCache` を外し、MDK の初回 seek 失敗（`-1`）時に 50ms 後に 1 回だけ再試行する。
+- `lib/src/video_player_mdk.dart`: 再生終端で MDK が `unloaded` / `stopped` になった後にシークされた場合、終端未満のターゲットなら `prepare(position: ...)` で一時停止状態として再ロードし、一時停止中のシークと同じく映像フレームと位置を更新する（再ロード中の過渡的な `playing` 状態通知は抑止する）。`lib/src/callbacks.cpp` の `MdkPrepare` でも WASAPI 排他シンクの時計を `pause(true)` + `seek(pos)` で同期する。
 - `lib/src/player.dart`: `disposeAsync()` でポートを閉じる直前に保留中の `_seeked` 完了を最大 50ms 待ち、`postCObject error` ログノイズを防ぐ。
 
 ### FLAC 添付画像トラックの無効化

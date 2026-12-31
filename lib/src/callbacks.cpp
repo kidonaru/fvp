@@ -672,6 +672,12 @@ FVP_EXPORT bool MdkPrepare(int64_t handle, int64_t pos, int64_t seekFlags, void*
     const auto tid = this_thread::get_id();
     sp->set(mdk::State::Stopped);
     sp->waitFor(mdk::State::Stopped); // ensure correct state
+#ifdef _WIN32
+    if (sp->wasapi) {
+        sp->wasapi->pause(true);
+        sp->wasapi->seek(pos);
+    }
+#endif
     sp->prepare(pos, [send_port, postCObject, postGeneration, wp, callbackState, tid](int64_t position, bool* boost){
         Player::CallbackGuard callback(wp, callbackState);
         if (!callback)
